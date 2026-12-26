@@ -1,67 +1,42 @@
 """Interactive dense-vs-sparse feature explorer.
 
-Type a sentence and see two things side by side: the raw GPT-2 activation
-(dense, every dimension has some value, none of them individually mean
-anything) versus the SAE's sparse features (a handful fire, and each one
-can be named by the other corpus sentences that fire it too) - a concrete,
-clickable version of what the thesis measures in prose.
+Type a sentence, pick a token, and see two things side by side: GPT-2's raw
+activation for that token (dense: every dimension has some value, none of them
+means anything alone) versus the features a sparse autoencoder finds in the
+same activation (a few dozen out of 24,576).
+
+The SAE is a pretrained, open one (see pretrained.py), not one from the thesis.
 
 Run with: streamlit run demo/app.py
-The dense side works immediately. The sparse side needs
-demo/artifacts/sae.pt from demo/train.py.
 """
-import os
-
 import numpy as np
 import streamlit as st
 import torch
-from huggingface_hub import hf_hub_download
-from transformers import GPT2Model, GPT2Tokenizer
 
+import pretrained
 from corpus import SENTENCES
-from sae import SparseAutoencoder
 
-ARTIFACT_DIR = os.path.join(os.path.dirname(__file__), "artifacts")
-MODEL_NAME = "gpt2"
-DEFAULT_LAYER = 6  # matches train.py; overridden by the checkpoint's own layer once trained
-HF_REPO_ID = "Sebastian-T-Iversen/sae-interpretability-demo"  # must match train.py's HF_REPO_ID
+TOP_FEATURES = 10
 
 
-def resolve_artifact(filename):
-    """Local copy first (e.g. right after training), else pull from the HF Hub registry."""
-    local_path = os.path.join(ARTIFACT_DIR, filename)
-    if os.path.exists(local_path):
-        return local_path
-    try:
-        return hf_hub_download(repo_id=HF_REPO_ID, filename=filename)
-    except Exception:
-        return None
+@st.cache_resource(show_spinner="Loading GPT-2 and the SAE (first run downloads the weights)...")
+def load_models():
+    tokenizer, gpt2 = pretrained.load_gpt2()
+    return tokenizer, gpt2, pretrained.load_sae()
 
 
-@st.cache_resource
-def load_gpt2():
-    tokenizer = GPT2Tokenizer.from_pretrained(MODEL_NAME)
-    gpt2 = GPT2Model.from_pretrained(MODEL_NAME)
-    gpt2.eval()
-    return tokenizer, gpt2
-
-
-@st.cache_resource
-def load_sae(sae_path, features_path):
-    checkpoint = torch.load(sae_path, map_location="cpu", weights_only=True)
-    sae = SparseAutoencoder(checkpoint["n_in"], checkpoint["n_features"])
-    sae.load_state_dict(checkpoint["state_dict"])
-    sae.eval()
-    corpus_features = np.load(features_path)
-    return sae, corpus_features, checkpoint["layer"]
-
-
-def get_activation(sentence, tokenizer, gpt2, layer):
-    inputs = tokenizer(sentence, return_tensors="pt")
-    with torch.no_grad():
-        out = gpt2(**inputs, output_hidden_states=True)
-    hidden = out.hidden_states[layer][0]
-    return hidden.mean(dim=0)
+@st.cache_resource(show_spinner="Running the example sentences through the SAE...")
+def corpus_index():
+    """Per sentence and feature: the strongest activation, and the token it was on."""
+    tokenizer, gpt2, sae = load_models()
+    values, tokens = [], []
+    for sentence in SENTENCES:
+        toks, x = pretrained.token_activations(sentence, tokenizer, gpt2)
+        with torch.no_grad():
+            strongest = sae.encode(x).max(dim=0)
+        values.append(strongest.values.numpy())
+        tokens.append((toks, strongest.indices.numpy()))
+    return np.stack(values), tokens
 
 
 def to_heatmap(values, rows=24, cols=32, cell_size=18):
@@ -93,59 +68,59 @@ st.set_page_config(page_title="Sparse Feature Explorer", layout="centered")
 st.title("Dense vs. Sparse: Why Interpretability Needs Sparsity")
 st.caption(
     "Companion demo to my master's thesis on sparse neural network interpretability. "
-    "Type a sentence and compare GPT-2's raw activation to the sparse features "
-    "a small autoencoder extracts from it."
+    "Compare GPT-2's raw activation for a token to the sparse features an autoencoder finds in it. "
+    "The autoencoder is Joseph Bloom's open gpt2-small-res-jb, not one I trained."
 )
 
-tokenizer, gpt2 = load_gpt2()
-sae_path = resolve_artifact("sae.pt")
-features_path = resolve_artifact("corpus_features.npy")
-sae_available = sae_path is not None and features_path is not None
+tokenizer, gpt2, sae = load_models()
 
 text = st.text_input("Enter a sentence", value="The team celebrated after winning the game.")
+tokens, activations = pretrained.token_activations(text, tokenizer, gpt2)
 
-if text:
+if tokens:
+    position = st.selectbox(
+        "Token",
+        range(len(tokens)),
+        index=len(tokens) // 2,
+        format_func=lambda i: f"{i + 1}: {tokens[i].strip() or repr(tokens[i])}",
+        help="GPT-2 has one activation vector per token, so features are read per token.",
+        key=f"token-{text}",
+    )
+    x = activations[position]
+    with torch.no_grad():
+        f = sae.encode(x).numpy()
+    x = x.numpy()
+    top = [int(i) for i in np.argsort(-f)[:TOP_FEATURES] if f[i] > 0]
+
     dense_col, sparse_col = st.columns(2)
 
     with dense_col:
-        st.subheader("Dense (raw GPT-2 activation)")
-        x = get_activation(text, tokenizer, gpt2, DEFAULT_LAYER)
-        x = x.numpy()
+        st.subheader("Dense (GPT-2)")
         st.caption(
-            "Every one of 768 dimensions has some value. None of them, alone, means anything - "
-            "just noise, dimension to dimension. (Colored on a log scale: a couple of 'rogue "
-            "dimensions' run far larger than the rest on every input regardless of content, a "
-            "known transformer artifact, and a linear scale would let them wash out everything else.)"
+            f"All {len(x)} dimensions have some value, and none of them means much alone. "
+            "Log color scale: a few 'rogue dimensions' are far larger than the rest "
+            "on every input and would otherwise drown out everything else."
         )
         st.image(to_heatmap(x), width="stretch")
         st.metric("Nonzero dimensions", f"{int((np.abs(x) > 1e-6).sum())} / {len(x)}")
 
     with sparse_col:
         st.subheader("Sparse (SAE features)")
-        if not sae_available:
-            st.info("Train the SAE first: `python demo/train.py`")
-        else:
-            sae, corpus_features, layer = load_sae(sae_path, features_path)
-            x_sae = get_activation(text, tokenizer, gpt2, layer)
-            with torch.no_grad():
-                _, f = sae(x_sae.unsqueeze(0))
-            f = f.squeeze(0).numpy()
+        st.caption(f"Only a small fraction of the features turn on. These are the {len(top)} strongest.")
+        st.bar_chart({"feature": [str(i) for i in top], "activation": [float(f[i]) for i in top]},
+                     x="feature", y="activation", sort=False, height=250)
+        st.metric("Active features", f"{int((f > 0).sum())} / {len(f)}")
 
-            top_idx = np.argsort(-f)[:10]
-            top_vals = f[top_idx]
-
-            st.caption("Only a handful of features turn on. Each one you can point to and name.")
-            st.bar_chart({"activation": top_vals}, x_label=None, height=250)
-            st.metric("Active features", f"{int((f > 0).sum())} / {len(f)}")
-
-    if sae_available:
-        best_feature = int(top_idx[0])
-        st.subheader(f"Other sentences that activate feature {best_feature} most strongly")
-        st.caption(
-            "If this feature is monosemantic, these should share a common theme with "
-            "your input sentence - that's the interpretability payoff sparsity buys you."
-        )
-        feature_col = corpus_features[:, best_feature]
-        top_corpus_idx = np.argsort(-feature_col)[:5]
-        for idx in top_corpus_idx:
-            st.write(f"- {SENTENCES[idx]}  (activation: {feature_col[idx]:.3f})")
+    if top:
+        feature = st.selectbox("Look closer at a feature", top, key=f"feature-{text}-{position}")
+        st.markdown(f"[Feature {feature} on Neuronpedia]({pretrained.neuronpedia_url(feature)}): "
+                    "examples from a large text sample, and a suggested label.")
+        values, corpus_tokens = corpus_index()
+        order = [i for i in np.argsort(-values[:, feature])[:5] if values[i, feature] > 0]
+        st.caption("If the feature stands for one concept, the sentences below should share it. "
+                   f"There are only {len(SENTENCES)} example sentences, so many features have no good match here.")
+        if not order:
+            st.write("None of the example sentences activate this feature.")
+        for i in order:
+            toks, strongest = corpus_tokens[i]
+            st.write(f"- {SENTENCES[i]} (on '{toks[strongest[feature]].strip()}', {values[i, feature]:.2f})")

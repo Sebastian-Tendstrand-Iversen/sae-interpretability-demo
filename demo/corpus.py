@@ -1,9 +1,8 @@
 """A small, fixed, offline sentence corpus spanning varied topics.
 
-Used both to train the demo SAE and to power the "which other sentences
-activate this feature" lookup in the Streamlit app. Kept small and
-hardcoded on purpose so the demo has zero external data dependency
-beyond the GPT-2 weights themselves.
+Used by the "which other sentences activate this feature" lookup in the
+Streamlit app, and as toy training data in train.py. Kept small and hardcoded
+on purpose so the demo needs no external dataset.
 """
 
 SENTENCES = [

@@ -83,3 +83,6 @@ tmp/
 
 # Config backups
 .spyproject/config/backups/
+
+# Demo training output
+demo/artifacts/

@@ -1,11 +1,14 @@
-"""Train a small sparse autoencoder on GPT-2 residual-stream activations.
+"""Learning example: train a small sparse autoencoder on GPT-2 activations.
 
 Usage:
-    python demo/train.py
+    python demo/train.py           # train and save to demo/artifacts/
+    python demo/train.py --push    # also upload to HF_REPO_ID (needs write access)
 
-Produces demo/artifacts/sae.pt and demo/artifacts/corpus_features.npy,
-both consumed by demo/app.py.
+This shows the training loop, not a useful SAE. With 3072 features and only
+70 sentences the model can memorize its training data, so its features should
+not be interpreted. demo/app.py uses a pretrained SAE instead (pretrained.py).
 """
+import argparse
 import os
 
 import numpy as np
@@ -16,7 +19,7 @@ from transformers import GPT2Model, GPT2Tokenizer
 from corpus import SENTENCES
 from sae import SparseAutoencoder
 
-HF_REPO_ID = "Sebastian-T-Iversen/sae-interpretability-demo"  # must match app.py's HF_REPO_ID
+HF_REPO_ID = "Sebastian-T-Iversen/sae-interpretability-demo"
 MODEL_NAME = "gpt2"
 LAYER = 6           # middle layer of gpt2-small's 12 transformer blocks
 N_IN = 768           # gpt2-small hidden size
@@ -41,7 +44,7 @@ def get_activations(sentences, model, tokenizer, device):
     return torch.stack(vecs)
 
 
-def main():
+def main(push: bool = False):
     os.makedirs(ARTIFACT_DIR, exist_ok=True)
     device = "cuda" if torch.cuda.is_available() else "cpu"
     print(f"Using device: {device}")
@@ -86,6 +89,9 @@ def main():
 
     print(f"\nSaved artifacts to {ARTIFACT_DIR}")
 
+    if not push:
+        return
+
     print(f"Pushing artifacts to https://huggingface.co/{HF_REPO_ID} ...")
     api = HfApi()
     api.create_repo(repo_id=HF_REPO_ID, repo_type="model", exist_ok=True)
@@ -95,8 +101,10 @@ def main():
             path_in_repo=filename,
             repo_id=HF_REPO_ID,
         )
-    print("Pushed. Now run: streamlit run demo/app.py")
+    print("Pushed.")
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--push", action="store_true", help="upload the artifacts to the Hugging Face Hub")
+    main(push=parser.parse_args().push)

@@ -11,23 +11,25 @@ UiT – The Arctic University of Norway, 2025
 
 ## Interactive demo
 
-The thesis itself is dense reading. [`demo/`](demo/) is a small, self-contained
-companion: a from-scratch sparse autoencoder trained on GPT-2 activations, with
-a Streamlit app that lets you type any sentence and see which sparse features
-fire — and which other sentences fire the same feature most strongly, as a
-concrete, clickable illustration of the monosemanticity idea the thesis argues
-for in prose.
+The thesis itself is dense reading. [`demo/`](demo/) is a small companion app:
+type a sentence, pick a token, and compare GPT-2's raw activation with the sparse
+features an autoencoder finds in it. Each feature shows which example sentences
+activate it, and links to its page on Neuronpedia.
 
 ```bash
-cd demo
-pip install -r requirements.txt
-python train.py          # trains a small SAE on GPT-2 activations (~a few minutes on CPU)
-streamlit run app.py     # opens the interactive explorer
+pip install -r demo/requirements.txt
+python demo/check.py            # verifies the SAE against its published numbers
+streamlit run demo/app.py       # opens the interactive explorer
 ```
 
-It is intentionally not the full thesis pipeline (no DeadFeatureTracker, mixed
-precision, or 252-configuration sweep — see `src/` for that) — it is scoped to
-be readable end to end in one sitting and to run on a laptop without a GPU.
+The first run downloads GPT-2 small and the SAE weights from Hugging Face. No GPU
+is needed. The pinned versions need Python 3.12 or newer.
+
+**The SAE in the app is not from the thesis.** It is Joseph Bloom's open
+[gpt2-small-res-jb](https://www.lesswrong.com/posts/f9EgfLSurAiqRJySD/open-source-sparse-autoencoders-for-all-residual-stream),
+trained on far more text than is practical on a laptop. The thesis' own models are
+in [`src/`](src/). [`demo/train.py`](demo/train.py) is a short learning example of the
+SAE training loop. It uses only 70 sentences, so its features should not be interpreted.
 
 ---
 
